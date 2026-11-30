@@ -545,6 +545,8 @@ async function playFile(file) {
     current = { file, key, objectUrl };
 
     audio.src = objectUrl;
+    // src を変えると速度が戻るので、すぐに設定し直す。
+    applyRate();
     playerTitle.textContent = titleOf(file);
     playerEl.hidden = false;
 
@@ -554,6 +556,7 @@ async function playFile(file) {
       async () => {
         // 実際の長さを確定させてから位置を戻す。
         await resolveRealDuration();
+        applyRate();
         const dur = getDuration();
         if (saved > 0) {
           audio.currentTime = dur > 0 ? Math.min(saved, dur) : saved;
@@ -666,10 +669,10 @@ function updateMediaSession(file) {
   });
   navigator.mediaSession.setActionHandler("play", () => audio.play());
   navigator.mediaSession.setActionHandler("pause", () => audio.pause());
-  navigator.mediaSession.setActionHandler("nexttrack", () => seekBy(30));
-  navigator.mediaSession.setActionHandler("previoustrack", () => seekBy(-10));
-  navigator.mediaSession.setActionHandler("seekforward", (d) => seekBy(d?.seekOffset || 30));
-  navigator.mediaSession.setActionHandler("seekbackward", (d) => seekBy(-(d?.seekOffset || 10)));
+  navigator.mediaSession.setActionHandler("nexttrack", () => seekBy(60));
+  navigator.mediaSession.setActionHandler("previoustrack", () => seekBy(-15));
+  navigator.mediaSession.setActionHandler("seekforward", (d) => seekBy(d?.seekOffset || 60));
+  navigator.mediaSession.setActionHandler("seekbackward", (d) => seekBy(-(d?.seekOffset || 15)));
 }
 
 function seekBy(sec) {
@@ -679,6 +682,15 @@ function seekBy(sec) {
   savePosition(true);
 }
 
+// src を差し替えると再生速度が 1.0 に戻されるので、その都度かけ直す。
+function applyRate() {
+  const value = Number(rate.value);
+  if (Number.isFinite(value) && value > 0) {
+    audio.playbackRate = value;
+    rateOut.textContent = `${value.toFixed(2)}x`;
+  }
+}
+
 audio.addEventListener("timeupdate", () => {
   syncSeekUi();
   if (!audio.paused) {
@@ -686,8 +698,12 @@ audio.addEventListener("timeupdate", () => {
   }
 });
 audio.addEventListener("play", () => {
+  // 読み込み直後は速度が戻っていることがあるので、ここでも適用する。
+  applyRate();
   playButton.textContent = "一時停止";
 });
+audio.addEventListener("loadedmetadata", applyRate);
+audio.addEventListener("canplay", applyRate);
 audio.addEventListener("pause", () => {
   playButton.textContent = "再生";
   savePosition(true);
