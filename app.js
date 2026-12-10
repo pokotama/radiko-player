@@ -29,6 +29,8 @@ const rateOut = document.querySelector("#rateOut");
 
 let accessToken = null;
 let tokenClient = null;
+// トークンの取り直しを待つ側へ結果を返すための控え。
+let tokenWaiters = [];
 let files = [];
 let positions = {};
 let syncFileId = null;
@@ -112,11 +114,19 @@ function initAuth() {
       if (res.error) {
         // 無言での取得に失敗しただけ。オフライン表示のまま使える。
         signInButton.hidden = false;
+        tokenWaiters.forEach((w) => w(null));
+        tokenWaiters = [];
         return;
       }
       saveToken(res.access_token, res.expires_in);
       signInButton.textContent = "再ログイン";
-      await loadAll();
+      const waiters = tokenWaiters;
+      tokenWaiters = [];
+      waiters.forEach((w) => w(res.access_token));
+      // 取り直しのためだけなら一覧の再取得はしない。
+      if (waiters.length === 0) {
+        await loadAll();
+      }
     },
   });
 
@@ -135,6 +145,20 @@ function silentSignIn() {
   tokenClient.requestAccessToken({ prompt: "" });
 }
 
+// 期限切れのときに、画面を出さずにトークンを取り直す。
+// ダウンロード済みをオフラインで聴いている間に期限が切れることがあるため。
+function refreshTokenSilently() {
+  if (!tokenClient) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    tokenWaiters.push(resolve);
+    tokenClient.requestAccessToken({ prompt: "" });
+    // 応答がないときに永遠に待たないようにする。
+    setTimeout(() => resolve(accessToken), 8000);
+  });
+}
+
 function requestToken() {
   if (!tokenClient) {
     setStatus("認証を初期化できませんでした。通信環境を確認してください。", "error");
@@ -145,7 +169,7 @@ function requestToken() {
 
 // ---------- Drive API ----------
 
-async function api(url, options = {}) {
+async function api(url, options = {}, retried = false) {
   const res = await fetch(url, {
     ...options,
     headers: {
@@ -155,7 +179,14 @@ async function api(url, options = {}) {
   });
   if (res.status === 401) {
     clearToken();
-    throw new Error("認証の有効期限が切れました。ログインし直してください。");
+    // 一度だけ、裏でトークンを取り直してやり直す。
+    if (!retried) {
+      const fresh = await refreshTokenSilently();
+      if (fresh) {
+        return api(url, options, true);
+      }
+    }
+    throw new Error("ログインが必要です。上の「ログイン」を押してからやり直してください。");
   }
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -448,12 +479,13 @@ async function renderList() {
       }
       delBtn.disabled = true;
       delBtn.textContent = "削除中...";
+      setStatus(`「${titleOf(file)}」を削除しています...`);
       try {
         await deleteFile(file);
-        setStatus("削除しました。");
+        setStatus(`「${titleOf(file)}」を削除しました。`);
         await renderList();
       } catch (error) {
-        setStatus(error.message, "error");
+        setStatus(`削除できませんでした: ${error.message}`, "error");
         delBtn.disabled = false;
         delBtn.textContent = "削除";
       }
@@ -519,6 +551,9 @@ async function downloadFile(file, button) {
 // ドライブから削除する（ゴミ箱へ移すので復元可能）。
 // あわせて再生位置の記録と端末内のキャッシュも消す。
 async function deleteFile(file) {
+  // 再生中のものなら先に止めておく（通信が失敗しても状態が半端にならないよう）。
+  const wasPlaying = current?.file.id === file.id;
+
   await api(`${DRIVE_API}/files/${file.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -536,14 +571,11 @@ async function deleteFile(file) {
   await deleteCached(file.id);
 
   // 再生中のものを消したら止める。
-  if (current?.file.id === file.id) {
+  if (wasPlaying) {
+    current = null;
     audio.pause();
     audio.removeAttribute("src");
     audio.load();
-    if (current.objectUrl) {
-      URL.revokeObjectURL(current.objectUrl);
-    }
-    current = null;
     playerEl.hidden = true;
   }
 
