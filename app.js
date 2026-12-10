@@ -34,6 +34,10 @@ let positions = {};
 let syncFileId = null;
 let current = null; // { file, key, objectUrl }
 let lastSaved = 0;
+// 削除した番組の印。PC側にも削除を伝えるために同期ファイルへ残す。
+let deletedMap = {};
+// 起動直後に一度だけ、最後に聴いていた番組までスクロールする。
+let pendingScrollToLast = true;
 
 // ---------- 表示ユーティリティ ----------
 
@@ -200,10 +204,11 @@ async function loadPositions() {
   const data = await api(`${DRIVE_API}/files/${syncFileId}?alt=media`);
   const parsed = await data.json().catch(() => ({}));
   positions = parsed?.positions || {};
+  deletedMap = parsed?.deleted || {};
 }
 
 async function savePositions() {
-  const body = JSON.stringify({ positions });
+  const body = JSON.stringify({ positions, deleted: deletedMap });
   if (syncFileId) {
     await api(`${DRIVE_UPLOAD_API}/files/${syncFileId}?uploadType=media`, {
       method: "PATCH",
@@ -338,8 +343,13 @@ async function renderList() {
 
     const card = document.createElement("article");
     card.className = "card";
+    card.dataset.fileId = file.id;
     if (current?.file.id === file.id) {
       card.classList.add("playing");
+    }
+    // 最後に聴いていた番組は、再生中でなくても目印を付ける。
+    if (!current && file.id === localStorage.getItem("lastPlayedId")) {
+      card.classList.add("last-played");
     }
 
     const title = document.createElement("p");
@@ -453,6 +463,18 @@ async function renderList() {
     card.append(actions);
     listEl.append(card);
   }
+
+  // 起動直後だけ、最後に聴いていた番組を画面に出す。
+  if (pendingScrollToLast) {
+    const lastId = localStorage.getItem("lastPlayedId");
+    const target = lastId && listEl.querySelector(`[data-file-id="${CSS.escape(lastId)}"]`);
+    if (target) {
+      pendingScrollToLast = false;
+      requestAnimationFrame(() => {
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+      });
+    }
+  }
 }
 
 // ファイルを取得する。大きいので進捗を返せるようにしている。
@@ -506,8 +528,10 @@ async function deleteFile(file) {
   const key = syncKeyOf(file);
   if (key in positions) {
     delete positions[key];
-    await savePositions().catch(() => {});
   }
+  // PCの拡張機能側にも削除を伝えるための印。
+  deletedMap[key] = { at: Date.now(), name: file.name };
+  await savePositions().catch(() => {});
 
   await deleteCached(file.id);
 
@@ -547,6 +571,9 @@ async function playFile(file) {
     audio.src = objectUrl;
     // src を変えると速度が戻るので、すぐに設定し直す。
     applyRate();
+    // 次回起動時にこの番組を探せるよう記録しておく。
+    localStorage.setItem("lastPlayedId", file.id);
+    pendingScrollToLast = false;
     playerTitle.textContent = titleOf(file);
     playerEl.hidden = false;
 

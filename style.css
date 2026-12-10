@@ -83,6 +83,13 @@ input {
   border-left: 4px solid var(--green);
 }
 
+/* 最後に聴いていた番組（起動時にここへスクロールする） */
+.card.last-played {
+  border-color: var(--accent);
+  border-left: 4px solid var(--accent);
+  background: #fff8f9;
+}
+
 .card-title {
   margin: 0;
   font-weight: 700;
