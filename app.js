@@ -810,16 +810,63 @@ window.addEventListener("pagehide", () => savePosition(true));
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
     savePosition(true);
+    return;
   }
+  // 戻ってきたときに、未送信の位置があれば送る。
+  flushLocalPositions().catch(() => {});
+});
+
+// 通信が戻ったら、オフライン中に聴いた分を送る。
+window.addEventListener("online", () => {
+  flushLocalPositions().catch(() => {});
 });
 
 // ---------- 起動 ----------
+
+// オフライン中に端末内だけに残った再生位置を、ドライブへ送り直す。
+// （車の中で聴いた分が PC へ届かないのを防ぐ）
+async function flushLocalPositions() {
+  if (!accessToken) {
+    return;
+  }
+
+  let localPositions;
+  try {
+    localPositions = JSON.parse(localStorage.getItem("positionsCache") || "{}");
+  } catch (_e) {
+    return;
+  }
+
+  let changed = false;
+  for (const [key, entry] of Object.entries(localPositions)) {
+    if (!entry || !Number.isFinite(entry.position)) {
+      continue;
+    }
+    const remote = positions[key];
+    const remoteUpdated = Number.isFinite(remote?.updatedAt) ? remote.updatedAt : 0;
+    const localUpdated = Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0;
+    if (localUpdated > remoteUpdated) {
+      positions[key] = entry;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    try {
+      await savePositions();
+    } catch (_e) {
+      // 次の機会に回す。
+    }
+  }
+}
 
 async function loadAll() {
   setStatus("読み込んでいます...");
   try {
     files = await listFiles();
     await loadPositions();
+    // オフライン中に聴いた分をここで送り直す。
+    await flushLocalPositions();
     // オフライン時に一覧を出せるよう、手元にも控えを残す。
     localStorage.setItem("filesCache", JSON.stringify(files));
     localStorage.setItem("positionsCache", JSON.stringify(positions));
